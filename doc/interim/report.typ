@@ -107,8 +107,69 @@ The simulation results highlighted a critical trade-off inherent to the Autoenco
 - *The Effect*: This introduces a minimum inherent latency of 0.5s, independence of network delay. As reflected in the *Max Tracking Error (0.9767 rad)*, this lag causes the slave to execute "stale" commands, leading to poor synchronization in dynamic tasks.
 This finding indicates that while the Autoencoder excels at compression, it fails to meet the 
 real-time constraints of teleoperation.
-== 
-= Challenges and Solutions  
+== Phase III: Predictive Control & Limitation Learning
+To address the "Buffering Lag" identified in Phase II, we fundamentally re-engineered the
+architecture from a reconstructive model to a *Sequence-to-Sequence* (Seq2Seq) Predictive Model. This evolution aimed to anticipate the master's intent, thereby nullifying the inherent
+delays caused by data buffering and transmission.
+=== Methodology: From Reconstruction to Prediction
+We modified the objective function of the LSTM network. Instead of mapping the input sequence back to itself (Autoencoder:$X_"past"->X_"past"$), the model was trained to map a history window to a future horizon (Predictor $X_"past"->X_"future"$).
+- Mechanism:
+    - *Master (Encoder)*: Collects $T=10$ steps of historical data (0.5s).
+    - *Latent Space*: Encodes the _trend and momentum_ of the trajectory into latent vector $z$.
+    - *Slave (Decoder)*: Decodes $z$ into the predicted trajectory for the next $T$ steps.
+- *Latency Cancellation*: By the time the slave receives the packet, the "future" prediction aligns with the "current" real-time requirement, effectively canceling out the buffering delay.
+=== Enhanced Training Strategy: Composite Waveforms & Smoothing
+Initial experiment with simple sine waves revealed two critical issues: model overfitting to single frequencies and prediction overshoot (jitter) at inflection points. To resolve these, we 
+implemented a robust two-stage enhancement:
++ *Composite Waveform Training*: We upgraded the data generator to produce *composite sinusoidal waves* (Base Frequency+Harmonic Frequency+Noise). The model was trained for 5,000 epochs on dynamically generated trajectories covering the $0.1 H z-1.0 H z$ spectrum. This ensured the model learned generalized kinematic features rather than memorizing specific patterns.
++ *Target Smoothing Strategy*: To mitigate the "overshoot" phenomenon where prediction errors cause abrupt robotic movements, we introduced an exponential moving average (EMA) filter at the slave controller. The target position is updated as: 
+$ "Target"_"new"=alpha dot "Prediction"+(1-alpha) dot "Target"_"prev" $
+where $alpha=0.6$ is the smoothing factor.
+=== Simulation Results
+We conducted the same 15-second tracking using the optimized Predictive Control framework. The results demonstrated a significant breakthrough in performance.
+
+
+#figure(caption: [*Performance Comparison* between algorithms of Phase II and Phase III])[#table(align: left, columns: 4)[*Metric*][*Phase II(Autoencoder)*][*Phase III (Predictive)*][*Improvement*][*Average MSE*][$0.3018 r a d^2$][$0.1687 r a d^2$][*Reduced by 44%*][*Max Tracking Error*][$1.0335 r a d$][$0.8325 r a d$][*Reduced by 19.4%*][*Comparison Ratio*][$5.17x$][$5.17x$][Maintained]]
+== Phase IV: High-Fidelity Simulation with PyBullet
+The final validation step involved integrating the proposed algorithms into a physics-based 
+simulation environment to verify real-world applicability.
+=== 5.1 Simulation Environment Setup
+We constructed a virtual robotic cell using *PyBullet*, a physics engine widely used in robotics
+research.
+- *Robot Model*: A KUKA iiwa 14 (7-DoF) manipulator was imported via URDF.
+- *Task*: A "Pick-and-Place" operation involving grasping a cube from a table and moving it to a target zone.
+- *JCC Channel Implementation*: We developed a custom Python class ```JCC_Network_Channel``` that intercepts communication between the planner (Master) and the controller (Slave). This module allows real-time injection of:
+    - *Packet Loss*: Bernoulli dropouts (tested at 5% - 20 %)
+    - *Bandwidth Constraints*: Limiting the frequency of latent vector transmission.
+=== Perception-Driven Grasping Strategy
+To handle the uncertainties of network transmission during the critical "grasping" phase,
+we enhanced the slave agent with local autonomy. Instead of relying solely on the Master's timing signal to close the gripper (which might be misaligned due to packet loss), the 
+Slave agent employs a *Perception-Driven Reflex*:
+- *Mechanism*: The Slave continuously monitors the Euclidean distance between the end-effector and the target object.
+- *Trigger*: If $"Distance"<10"cm"$, the grasping action is triggered locally.
+- *Benefits*: This decoupling ensures that even if the "grasp" command packet is lost or delayed, the robot will still successfully acquire the object once it is physically close enough.
+=== Experimental Results: Task Performance Analysis
+We executed the pick-and-place task under constrained JCC conditions. The quantitative (Table 3) reveal a significant insight: while the intermediate trajectory tracking exhibited deviations, the final task outcomes was highly reliable.
+#figure(caption: [Phase IV Robotic Task Performance Metrics])[#table(align: left, columns: 3)[*Metric*][*Value*][*Interpretation*][*Task Outcome*][*SUCCESS*][$"Threshold"<10"cm error"$][*Final Goal Distance*][*2.42"cm"*][High terminal accuracy][*Object Lifted*][*22.16cm*][High deviation during transient motion]]
+*Interpretation of Results(The Accuracy-Reliability Trade-off)*: The disparity between the high 
+*Average Trajectory Error (22.16cm)* and the low *Final Goal Distance (2.42cm)* is a key finding of this research.
++ *Transient Deviation*: The high trajectory error indicates that during rapid movement (e.g., lifting and transporting), the predictive model's "overshoot" combined with the smoothing filter caused the robot to deviate from the optimal straight-line path. However, in an obstacle-free workspace, this deviation is acceptable.
++ *Terminal Precision*: As the robot approached the target and the motion slowed, the prediction error diminished significantly, allowing the controller to converge to the goal with high precision (2.42cm).
++ *Robustness*: Most importantly, the boolean metric *Object Lifted: YES* confirms that the local perception layer successfully mitigated the risks of packet loss during the critical grasping phase.
+*Visual Analysis*: 
+To qualitatively validate the system's robustness, #ref(<fig-phase4-1>) presents a six-frame 
+sequential breakdown of the task execution. This sequencen illustrates the robust performance of
+the system from initialization to completion, confirming that despite potential network-induced 
+trajectory deviations, the system successfully navigates the robot through the approach, grasp, 
+transport, and placement phases, ultimately achieving the task goal.
+
+#ref(<fig-phase4-2>) presents the 3D trajectory plot. It can be observed that while the blue 
+curve (Actual Path) oscillates around the black dashed line (Planned Path) during the transport
+phase, it successfully converges to the red star (Goal) at the end. This validates the core hypothesis of Phase IV:*In bandwidth-constrained teleoperation, trajectory fidelity can be sacrificed for task complete reliability*.
+#figure(caption: [Six-frame sequential breakdown of Phase IV])[#image("/assets/combine.png")]<fig-phase4-1>
+#figure(caption: [3DS trajectory plot for Phase IV])[#image("/assets/Figure_2.png", height: 30%)]<fig-phase4-2>
+
+= Challenges and Solutions
 = Conclusions from initial work and Future Work
 = Revised Gantt Chart
 = References
